@@ -1,9 +1,17 @@
 import { dex, effectiveness, types } from './pokemon.mjs';
+import { drawGroups, groupRounds, knockoutRound, standings } from './cup.mjs';
 
 export const TEAM_SIZE = 3;
 export const AUCTION_TIME = 10_000;
 export const TURN_TIME = 18_000;
 export const MAX_PLAYERS = 8;
+export const FAVORITES = 6;
+export const GROUP_TURN_LIMIT = 10;
+export const KNOCKOUT_TURN_LIMIT = 24;
+const FILLER_LOTS = 12;
+const BOT_DAMAGE = .75;
+const BOT_CEILING = .30;
+const BOT_MAX_BIDS = 2;
 const BOT_NAMES = ['Misty', 'Brock', 'Sabrina', 'Lt. Surge', 'Erika', 'Blaine', 'Koga'];
 
 function shuffle(list) {
@@ -16,7 +24,7 @@ function shuffle(list) {
 }
 
 export function createPlayer(id, name, bot = false) {
-  return { id, name, bot, coins: 100, team: [] };
+  return { id, name, bot, coins: 100, team: [], favorites: [] };
 }
 
 export function createGame(host) {
@@ -33,13 +41,22 @@ function addLog(game, line) {
 export function addBot(game) {
   if (game.players.length >= MAX_PLAYERS) return 'A sala está cheia.';
   const index = game.players.filter(player => player.bot).length;
-  game.players.push(createPlayer(`bot-${index}`, BOT_NAMES[index], true));
+  const bot = createPlayer(`bot-${index}`, BOT_NAMES[index], true);
+  bot.favorites = shuffle(Object.keys(dex).map(Number)).slice(0, FAVORITES);
+  game.players.push(bot);
 }
+
+const validFavorites = ids => Array.isArray(ids) && ids.length === FAVORITES && new Set(ids).size === FAVORITES &&
+  ids.every(id => Number.isInteger(id) && Object.hasOwn(dex, id));
 
 export function startGame(game, now) {
   if (game.players.length < 2) return 'Convide outro treinador ou adicione um bot.';
-  const anchor = shuffle([3, 6, 9, 25, 94, 149])[0];
-  const deck = [anchor, ...shuffle(Object.keys(dex).map(Number).filter(id => id !== anchor))];
+  if (game.players.some(player => !player.bot && !validFavorites(player.favorites)))
+    return 'Todos os treinadores precisam escolher 6 favoritos.';
+  const favorites = [...new Set(game.players.flatMap(player => player.favorites))];
+  const filler = Math.max(FILLER_LOTS, game.players.length * TEAM_SIZE - favorites.length);
+  const rest = shuffle(Object.keys(dex).map(Number).filter(id => !favorites.includes(id))).slice(0, filler);
+  const deck = shuffle([...favorites, ...rest]);
   game.phase = 'auction';
   game.auction = { deck, index: -1, passed: [] };
   nextLot(game, now);
@@ -91,10 +108,10 @@ function botBid(game, now) {
   const candidates = shuffle(game.players.filter(player => {
     if (!player.bot || lot.bidder === player.id || price > maxBid(player)) return false;
     const needsType = !player.team.some(card => dex[card.id].types.includes(pokemon.types[0]));
-    const ceiling = pokemon.power * .39 + (needsType ? 5 : 0) + Math.random() * 9 - 6;
+    const ceiling = pokemon.power * BOT_CEILING + (needsType ? 5 : 0) + Math.random() * 9 - 6;
     return price <= ceiling && Math.random() < (lot.bidder ? .64 : .86);
   }));
-  if (!candidates.length || lot.botBids >= 3) return;
+  if (!candidates.length || lot.botBids >= BOT_MAX_BIDS) return;
   const bot = candidates[0];
   makeBid(game, bot, Math.min(maxBid(bot), price + Math.floor(Math.random() * 3)), now);
   lot.botBids++;
@@ -117,52 +134,59 @@ function closeLot(game, now) {
 }
 
 const health = id => Math.round(58 + dex[id].power * .59);
-const roundNames = { 8: 'Quartas de final', 4: 'Semifinal', 2: 'Final' };
 
-function startTournament(game, now) {
+const knockout = (name, pairs) => ({
+  name, stage: 'knockout', matches: pairs.map(players => ({ players, winner: null })),
+});
+
+export function startTournament(game, now) {
   game.phase = 'battle';
-  const ids = shuffle(game.players.map(player => player.id));
-  const size = 2 ** Math.ceil(Math.log2(ids.length));
-  game.tournament = { rounds: [], size };
-  seedRound(game.tournament, ids);
   game.log = [];
+  const groups = drawGroups(game.players);
+  game.tournament = { groups, rounds: [] };
+  if (!groups.length) {
+    game.tournament.rounds.push(knockout('Final', [shuffle(game.players.map(player => player.id))]));
+  } else {
+    groupRounds(groups).forEach((matches, index) => game.tournament.rounds.push({
+      name: `Fase de grupos · Rodada ${index + 1}`, stage: 'group',
+      matches: matches.map(({ group, players }) => ({ players, group, winner: null })),
+    }));
+  }
   nextMatch(game, now);
 }
 
-function seedRound(tournament, ids) {
-  const count = tournament.size / 2;
-  // Pair the top half with the remainder so a bye is always paired with a player.
-  const matches = Array.from({ length: count }, (_, index) => ({
-    players: [ids[index], ids[index + count] ?? null], winner: null,
-  }));
-  tournament.rounds.push({ name: roundNames[tournament.size], matches });
+function advanceBracket(tournament) {
+  const last = tournament.rounds.at(-1);
+  if (last.stage === 'knockout') {
+    if (last.matches.length === 1) return false;
+    tournament.rounds.push(knockout('Final', [last.matches.map(match => match.winner)]));
+    return true;
+  }
+  const tables = tournament.groups.map((group, index) => standings(
+    tournament.rounds.flatMap(round => round.matches.filter(match => match.group === index)), group));
+  const { name, pairs } = knockoutRound(tournament.groups, tables);
+  tournament.rounds.push(knockout(name, pairs));
+  return true;
 }
 
 function nextMatch(game, now) {
   const tournament = game.tournament;
   while (true) {
-    const round = tournament.rounds.at(-1);
+    const roundIndex = tournament.rounds.findIndex(round => round.matches.some(match => !match.winner));
+    if (roundIndex === -1) {
+      if (advanceBracket(tournament)) continue;
+      game.phase = 'finished';
+      game.champion = tournament.rounds.at(-1).matches[0].winner;
+      return;
+    }
+    const round = tournament.rounds[roundIndex];
     const index = round.matches.findIndex(match => !match.winner);
-    if (index === -1) {
-      const winners = round.matches.map(match => match.winner);
-      if (winners.length === 1) {
-        game.phase = 'finished';
-        game.champion = winners[0];
-        return;
-      }
-      tournament.size /= 2;
-      seedRound(tournament, winners);
-      continue;
-    }
     const match = round.matches[index];
-    if (!match.players[1]) {
-      match.winner = match.players[0];
-      continue;
-    }
     const teams = match.players.map(id => game.players.find(player => player.id === id));
     game.battle = {
-      index, players: match.players, turn: 1, active: [0, 0], choices: [null, null], played: [false, false],
+      round: roundIndex, index, players: match.players, turn: 1, active: [0, 0], choices: [null, null], played: [false, false],
       hp: teams.map(player => player.team.map(card => health(card.id))),
+      limit: round.stage === 'group' ? GROUP_TURN_LIMIT : KNOCKOUT_TURN_LIMIT,
       deadline: now + TURN_TIME, winner: null,
     };
     addLog(game, `${teams[0].name} enfrenta ${teams[1].name}.`);
@@ -189,9 +213,19 @@ function autoMove(game, side) {
     attackFactor(best, attacker, target) * (best === 'attack' ? 1 : 1.2) ? move : best);
 }
 
+const isBot = (game, side) => game.players.find(player => player.id === game.battle.players[side]).bot;
+
+// Bots jogam sem estratégia: golpe aleatório, às vezes defendem e nunca trocam.
+function botMove(game, side) {
+  if (Math.random() < .1) return 'guard';
+  const options = ['attack', ...pokemonAt(game, side).types.map((_, index) => `type${index}`)];
+  return options[Math.floor(Math.random() * options.length)];
+}
+
 function battleTurn(game, now) {
   const battle = game.battle;
-  const moves = battle.choices.map((choice, side) => choice ?? autoMove(game, side));
+  const moves = battle.choices.map((choice, side) => choice ??
+    (isBot(game, side) ? botMove(game, side) : autoMove(game, side)));
   for (const [side, action] of moves.entries()) {
     if (action.startsWith('switch')) {
       battle.active[side] = Number(action.at(-1));
@@ -205,7 +239,7 @@ function battleTurn(game, now) {
     const factor = attackFactor(action, attacker, target);
     const element = action === 'attack' ? '' : ` de ${types[attacker.types[Number(action.at(-1))]][0]}`;
     const damage = Math.round((13 + attacker.power * .16 + Math.random() * 5) * factor *
-      (element ? 1.15 : 1) * (moves[1 - side] === 'guard' ? .36 : 1));
+      (element ? 1.15 : 1) * (moves[1 - side] === 'guard' ? .36 : 1) * (isBot(game, side) ? BOT_DAMAGE : 1));
     const note = factor === 0 ? ' · imune' : factor > 1 ? ' · super eficaz' : factor < 1 ? ' · pouco eficaz' : '';
     addLog(game, `${attacker.name} usou ataque${element} · ${damage} de dano${note}.`);
     return damage;
@@ -219,12 +253,13 @@ function battleTurn(game, now) {
       battle.active[side] = battle.hp[side].findIndex(hp => hp > 0);
     }
   }
-  if (battle.active.includes(-1) || battle.turn >= 24) {
+  if (battle.active.includes(-1) || battle.turn >= battle.limit) {
     const scores = battle.hp.map(team => team.reduce((sum, hp) => sum + hp, 0));
     const side = scores[0] === scores[1] ? Math.floor(Math.random() * 2) : Number(scores[1] > scores[0]);
     battle.winner = battle.players[side];
-    const match = game.tournament.rounds.at(-1).matches[battle.index];
+    const match = game.tournament.rounds[battle.round].matches[battle.index];
     match.winner = battle.winner;
+    match.hp = scores;
     match.contested = battle.played.every(Boolean);
     addLog(game, `${game.players.find(player => player.id === battle.winner).name} venceu o duelo.`);
     battle.deadline = now + 4300;
@@ -260,6 +295,12 @@ export function act(game, id, action, body, now) {
     if (game.phase !== 'lobby' || game.host !== id) return 'Apenas o anfitrião pode fazer isso na sala de espera.';
     return action === 'start' ? startGame(game, now) : addBot(game);
   }
+  if (action === 'favorites') {
+    if (game.phase !== 'lobby') return 'Os favoritos só mudam na sala de espera.';
+    if (!validFavorites(body.ids)) return 'Escolha 6 Pokémon diferentes.';
+    player.favorites = [...body.ids];
+    return;
+  }
   if (action === 'bid') {
     const lot = game.auction;
     if (game.phase !== 'auction' || lot.closing || lot.id !== body.lot) return 'Esse lote já encerrou.';
@@ -272,7 +313,7 @@ export function act(game, id, action, body, now) {
   if (action === 'move') {
     const battle = game.battle;
     if (game.phase !== 'battle' || battle.winner || battle.turn !== body.turn ||
-        game.tournament.rounds.length !== body.round || battle.index !== body.match) return 'Esse turno já encerrou.';
+        battle.round !== body.round || battle.index !== body.match) return 'Esse turno já encerrou.';
     const side = battle.players.indexOf(id);
     if (side < 0 || battle.choices[side]) return 'Você já escolheu ou está assistindo a este duelo.';
     const move = body.move;

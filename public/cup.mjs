@@ -18,6 +18,7 @@ function shuffle(list, random) {
 // Humanos são distribuídos em rodízio entre os grupos antes dos bots.
 export function drawGroups(players, random = Math.random) {
   const sizes = groupSizes(players.length);
+  if (!sizes.length) return [];
   const groups = sizes.map(() => []);
   const ordered = [...shuffle(players.filter(player => !player.bot), random), ...shuffle(players.filter(player => player.bot), random)];
   let turn = 0;
