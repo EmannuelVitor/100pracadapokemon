@@ -1,5 +1,6 @@
 import { dex, types, effectiveness } from './pokemon.mjs';
-import { act, addBot, advance, AUCTION_TIME, createGame, createPlayer, maxBid, MAX_PLAYERS, snapshot, startGame, TEAM_SIZE, TURN_TIME } from './game.mjs';
+import { act, addBot, advance, AUCTION_TIME, createGame, createPlayer, FAVORITES, maxBid, MAX_PLAYERS, snapshot, TEAM_SIZE, TURN_TIME } from './game.mjs';
+import { standings } from './cup.mjs';
 import { authMessage, getUser, googleSignIn, hasAuthenticator, signOut, startAuthenticator, watchAccount } from './account.mjs';
 import { avatarInfo, defaultAvatar, trainers } from './avatars.mjs';
 
@@ -34,7 +35,7 @@ const header = document.querySelector('#header');
 const main = document.querySelector('#main');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
-const storeKey = '100-pokemon-partida-v1';
+const storeKey = '100-pokemon-partida-v2';
 const featured = [25, 9, 94, 3, 130, 149];
 const soloPreview = document.body.hasAttribute('data-solo-preview');
 let session;
@@ -43,6 +44,10 @@ let clockOffset = 0;
 let busy = false;
 let syncing = false;
 let fullDex = false;
+let dexShown = 60;
+let pick = [];
+let pickQuery = '';
+let pickShown = 120;
 let bidDraft = null;
 let toastTimer;
 let profile;
@@ -87,7 +92,7 @@ function screenHeader(inGame = false) {
 }
 
 function dexCards() {
-  const ids = fullDex ? Object.keys(dex).map(Number) : featured;
+  const ids = fullDex ? Object.keys(dex).map(Number).slice(0, dexShown) : featured;
   return ids.map(id => {
     const card = dex[id];
     return `<button class="dex-card" data-action="pokemon" data-id="${id}" type="button" style="--card-accent:${colorOf(card)}">
@@ -96,6 +101,10 @@ function dexCards() {
     </button>`;
   }).join('');
 }
+
+const dexTotal = Object.keys(dex).length;
+const dexMore = () => fullDex && dexShown < dexTotal
+  ? `<button class="button outline compact" type="button" data-action="more-dex">Carregar mais (${dexTotal - dexShown}) ${icon('arrow')}</button>` : '';
 
 function home() {
   screenHeader();
@@ -125,15 +134,15 @@ function home() {
     <section id="como-funciona" class="rules" aria-labelledby="rules-title">
       <div class="section-top"><h2 id="rules-title">Como funciona</h2></div>
       <div class="rules-grid">
-        ${rule('coin', 'Comece com ₽100', 'Todos os treinadores recebem o mesmo orçamento.')}
+        ${rule('coin', 'Comece com ₽100', 'Todos recebem o mesmo orçamento e escolhem 6 favoritos que vão ao leilão.')}
         ${rule('hammer', 'Dispute os lances', 'Cada lote tem 10 segundos. Um lance reinicia o relógio.')}
-        ${rule('trophy', 'Batalhe com seu trio', 'Use as vantagens de tipo no torneio mata-mata.')}
+        ${rule('trophy', 'Batalhe com seu trio', 'Enfrente os rivais na fase de grupos e leve seu trio até a final da copa.')}
       </div>
     </section>
     <section id="pokedex" class="dex" aria-labelledby="dex-title">
-      <div class="section-top dex-heading"><div><div class="section-kicker">${icon('book')} REGIÃO DE KANTO</div><h2 id="dex-title">Pokédex do leilão</h2></div>
-        <button class="button outline compact" data-action="expand-dex" aria-expanded="${fullDex}" aria-controls="dex-grid">${fullDex ? 'Ver destaques' : 'Ver os 42 Pokémon'} ${icon('arrow')}</button></div>
-      <div id="dex-grid" class="dex-grid">${dexCards()}</div>
+      <div class="section-top dex-heading"><div><div class="section-kicker">${icon('book')} DE KANTO A PALDEA</div><h2 id="dex-title">Pokédex do leilão</h2></div>
+        <button class="button outline compact" data-action="expand-dex" aria-expanded="${fullDex}" aria-controls="dex-grid">${fullDex ? 'Ver destaques' : `Ver os ${dexTotal} Pokémon`} ${icon('arrow')}</button></div>
+      <div id="dex-grid" class="dex-grid">${dexCards()}</div><div id="dex-more" class="dex-more">${dexMore()}</div>
     </section>
     <footer><span>100 Pra Cada Pokémon</span><span>Projeto de fãs · Imagens via <a href="https://github.com/PokeAPI/sprites" target="_blank" rel="noopener">PokéAPI</a> e <a href="https://play.pokemonshowdown.com/sprites/trainers/" target="_blank" rel="noopener">Pokémon Showdown</a></span></footer>
   </div></div>`;
@@ -163,7 +172,7 @@ function setup(mode, invite = '') {
     ${mode === 'solo' ? `<label for="bot-count">Adversários</label><select id="bot-count" name="bots">${Array.from({length: 7}, (_, i) => `<option value="${i + 1}" ${i === 2 ? 'selected' : ''}>${i + 1} ${i === 0 ? 'bot' : 'bots'}</option>`).join('')}</select>` : ''}
     ${profile && mode !== 'solo' ? '<p class="muted setup-note">Seu perfil entra na sala. Duelos entre perfis autenticados valem pontos.</p>' : ''}
     <p class="form-error" role="alert" hidden></p>
-    <button class="button primary" type="submit">${mode === 'solo' ? 'Começar leilão' : labels[mode]} ${icon('arrow')}</button>
+    <button class="button primary" type="submit">${mode === 'solo' ? 'Abrir sala' : labels[mode]} ${icon('arrow')}</button>
   </form>`);
 }
 
@@ -186,7 +195,7 @@ async function roomRequest(path, body, token, accountToken) {
 
 function avatar(value) {
   const info = avatarInfo(value);
-  return info ? `<img class="avatar ${info.group}" src="${info.url}" alt="" width="36" height="36">` : icon('ball');
+  return info ? `<img class="avatar ${info.group}" src="${info.url}" alt="" width="36" height="36" loading="lazy" decoding="async">` : icon('ball');
 }
 
 async function showProfile() {
@@ -313,7 +322,6 @@ async function submitSetup(form) {
       const id = 'local';
       const local = createGame(createPlayer(id, name));
       for (let count = 0; count < Number(data.get('bots')); count++) addBot(local);
-      startGame(local, Date.now());
       enter({ mode: 'solo', id, local }, snapshot(local, id));
       return;
     }
@@ -435,22 +443,35 @@ function renderGame() {
   if (focused) main.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
+function favoritesPanel() {
+  const mine = own().favorites ?? [];
+  return `<section class="panel side-panel"><div class="panel-heading"><h2>Meus favoritos</h2><span class="section-kicker">${mine.length} / ${FAVORITES}</span></div>
+    <p class="muted">Os ${FAVORITES} escolhidos entram no leilão. Lance neles para garantir no seu trio.</p>
+    <div class="mini-team favorites-list">${Array.from({ length: FAVORITES }, (_, i) => {
+      const card = dex[mine[i]];
+      return card ? `<div class="mini-card" style="--card-accent:${colorOf(card)}">${image(card, true, true)}<strong>${escapeHtml(card.name)}</strong></div>`
+        : `<div class="empty-slot">${icon('ball')}<span>Vaga livre</span></div>`;
+    }).join('')}</div>
+    <button class="button ${mine.length === FAVORITES ? 'outline' : 'primary'}" type="button" data-action="pick-favorites" data-focus="pick">${icon('book')} ${mine.length ? 'Trocar favoritos' : 'Escolher favoritos'}</button></section>`;
+}
+
 function lobbyView() {
   const host = game.host === session.id;
-  return `${phaseHead('SALA DE ESPERA', 'Prepare o leilão', 'Copie o link ou compartilhe o código com seus amigos.')}
-    <div class="game-grid"><section class="panel lobby-panel">
-      <span class="section-kicker">CÓDIGO DA SALA</span><strong class="room-code">${session.code}</strong>
-      <button class="button primary" data-action="copy" data-focus="copy">${icon('link')} Copiar link de convite</button>
+  const pending = game.players.filter(player => !player.bot && (player.favorites?.length ?? 0) < FAVORITES);
+  return `${phaseHead('SALA DE ESPERA', 'Prepare o leilão', session.mode === 'solo' ? 'Escolha seus 6 favoritos e enfrente os bots.' : 'Copie o link ou compartilhe o código com seus amigos.')}
+    <div class="game-grid"><div class="game-stack"><section class="panel lobby-panel">
+      ${session.mode === 'solo' ? '<span class="section-kicker">MODO SOLO</span><p class="muted">Escolha seus favoritos e comece quando estiver pronto.</p>' : `<span class="section-kicker">CÓDIGO DA SALA</span><strong class="room-code">${session.code}</strong>
+      <button class="button primary" data-action="copy" data-focus="copy">${icon('link')} Copiar link de convite</button>`}
       <div class="lobby-actions">${host ? `
         <button class="button outline" data-action="bot" data-focus="bot" ${game.players.length >= MAX_PLAYERS ? 'disabled' : ''}>${icon('bot')} Adicionar bot</button>
-        <button class="button outline" data-action="start" data-focus="start" ${game.players.length < 2 ? 'disabled' : ''}>Começar leilão ${icon('arrow')}</button>` : `<p class="muted">Aguardando ${playerName(game.host)} iniciar o leilão.</p>`}
-      </div>
-    </section>${playersPanel()}</div>`;
+        <button class="button outline" data-action="start" data-focus="start" ${game.players.length < 2 || pending.length ? 'disabled' : ''}>Começar leilão ${icon('arrow')}</button>` : `<p class="muted">Aguardando ${playerName(game.host)} iniciar o leilão.</p>`}
+      </div>${pending.length ? `<p class="muted">Faltam favoritos de: ${pending.map(player => escapeHtml(player.name)).join(', ')}.</p>` : ''}
+    </section>${favoritesPanel()}</div>${playersPanel()}</div>`;
 }
 
 function playersPanel() {
   return `<section class="panel side-panel"><div class="panel-heading"><h2>Treinadores</h2><span class="section-kicker">${game.players.length}${game.phase === 'lobby' ? ` / ${MAX_PLAYERS}` : ''}</span></div>
-    <ul class="players">${game.players.map(player => `<li><div class="player-icon">${player.bot ? icon('bot') : avatar(player.avatar)}</div><div class="player-name"><strong>${escapeHtml(player.name)}</strong><small>${player.id === session.id ? 'Você' : player.bot ? 'Bot' : player.id === game.host ? 'Anfitrião' : 'Treinador'}</small></div><div class="player-funds"><b>${money(player.coins)}</b><small>${player.team.length}/${TEAM_SIZE} Pokémon</small></div></li>`).join('')}</ul>
+    <ul class="players">${game.players.map(player => `<li><div class="player-icon">${player.bot ? icon('bot') : avatar(player.avatar)}</div><div class="player-name"><strong>${escapeHtml(player.name)}</strong><small>${player.id === session.id ? 'Você' : player.bot ? 'Bot' : player.id === game.host ? 'Anfitrião' : 'Treinador'}${game.phase === 'lobby' && !player.bot ? ` · ${player.favorites?.length ?? 0}/${FAVORITES} favoritos` : ''}</small></div><div class="player-funds"><b>${money(player.coins)}</b><small>${player.team.length}/${TEAM_SIZE} Pokémon</small></div></li>`).join('')}</ul>
   </section>`;
 }
 
@@ -490,9 +511,61 @@ function logPanel(title) {
   return `<section class="panel side-panel"><div class="panel-heading"><h2>${title}</h2></div><ul class="game-log">${game.log.length ? game.log.map(line => `<li>${escapeHtml(line)}</li>`).join('') : '<li>Os lances vão aparecer aqui.</li>'}</ul></section>`;
 }
 
+function openPicker() {
+  pick = [...(own().favorites ?? [])];
+  pickQuery = '';
+  pickShown = 120;
+  openDialog('Meus favoritos', `<p class="muted">Escolha ${FAVORITES} Pokémon. Todos eles aparecem no leilão.</p>
+    <label class="visually-hidden" for="pick-search">Buscar Pokémon</label>
+    <input id="pick-search" type="search" placeholder="Buscar por nome ou número" autocomplete="off">
+    <div id="pick-grid" class="avatar-grid pick-grid"></div>
+    <button class="button primary" type="button" id="pick-save" data-action="save-favorites"></button>`);
+  renderPickGrid();
+}
+
+function renderPickGrid() {
+  const query = pickQuery.trim().toLowerCase().replace(/^#/, '');
+  const matches = Object.values(dex).filter(card => !query || card.name.toLowerCase().includes(query) || String(card.id) === query);
+  const shown = matches.slice(0, pickShown);
+  dialog.querySelector('#pick-grid').innerHTML = shown.map(card => `<button type="button" class="avatar-choice" data-action="pick" data-id="${card.id}" aria-pressed="${pick.includes(card.id)}" title="${escapeHtml(card.name)}">
+    <img class="avatar pokemon" src="/pokemon/${card.id}.webp" alt="" width="38" height="38" loading="lazy" decoding="async"><span>${escapeHtml(card.name)}</span></button>`).join('')
+    + (matches.length > shown.length ? `<button type="button" class="button outline compact more" data-action="pick-more">Mostrar mais (${matches.length - shown.length})</button>` : '')
+    + (matches.length ? '' : '<p class="muted more">Nenhum Pokémon encontrado.</p>');
+  renderPickSave();
+}
+
+function renderPickSave() {
+  const save = dialog.querySelector('#pick-save');
+  save.disabled = pick.length !== FAVORITES;
+  save.textContent = `Salvar favoritos (${pick.length}/${FAVORITES})`;
+}
+
+function togglePick(id) {
+  if (pick.includes(id)) pick = pick.filter(item => item !== id);
+  else if (pick.length < FAVORITES) pick.push(id);
+  else { toast(`Você já escolheu ${FAVORITES}. Remova um para trocar.`); return; }
+  dialog.querySelector(`[data-action="pick"][data-id="${id}"]`)?.setAttribute('aria-pressed', String(pick.includes(id)));
+  renderPickSave();
+}
+
+async function saveFavorites() {
+  await gameAction('favorites', { ids: pick });
+  if (game && own().favorites.join() === pick.join()) dialog.close();
+}
+
 function bracketPanel() {
-  return `<section class="panel side-panel"><div class="panel-heading"><h2>Chave do torneio</h2></div>
-    ${game.tournament.rounds.map(round => `<div class="round"><h3>${round.name}</h3>${round.matches.map(match => `<p class="bracket-match"><span class="${match.winner === match.players[0] ? 'winner' : ''}">${playerName(match.players[0])}</span><i>${match.players[1] ? '×' : '·'}</i><span class="${match.winner && match.winner === match.players[1] ? 'winner' : ''}">${match.players[1] ? playerName(match.players[1]) : 'Avança direto'}</span></p>`).join('')}</div>`).join('')}
+  const tournament = game.tournament;
+  const line = match => `<p class="bracket-match"><span class="${match.winner === match.players[0] ? 'winner' : ''}">${playerName(match.players[0])}</span><i>×</i><span class="${match.winner === match.players[1] ? 'winner' : ''}">${playerName(match.players[1])}</span></p>`;
+  const tables = tournament.groups.map((ids, index) => {
+    const matches = tournament.rounds.flatMap(round => round.matches.filter(match => match.group === index));
+    const wins = id => matches.filter(match => match.winner === id).length;
+    return `<div class="round"><h3>Grupo ${'ABCDEFGH'[index]}</h3><ol class="group-table">${standings(matches, ids).map((id, place) => `<li class="${place < 2 ? 'advances' : ''}"><span>${playerName(id)}</span><b>${wins(id) * 3} pts</b></li>`).join('')}</ol></div>`;
+  }).join('');
+  const groupRounds = tournament.rounds.filter(round => round.stage === 'group');
+  const knockouts = tournament.rounds.filter(round => round.stage === 'knockout');
+  return `<section class="panel side-panel"><div class="panel-heading"><h2>Copa</h2></div>${tables}
+    ${groupRounds.length ? `<details class="round"><summary>Partidas da fase de grupos</summary>${groupRounds.map(round => `<h3>${round.name}</h3>${round.matches.map(line).join('')}`).join('')}</details>` : ''}
+    ${knockouts.map(round => `<div class="round"><h3>${round.name}</h3>${round.matches.map(line).join('')}</div>`).join('')}
   </section>`;
 }
 
@@ -533,7 +606,7 @@ function battleControls(side) {
 function battleView() {
   const battle = game.battle;
   const side = battle.players.indexOf(session.id);
-  return `${phaseHead('FASE 2 · TORNEIO', game.tournament.rounds.at(-1).name, 'Escolha ataques, defenda ou troque seu Pokémon a cada turno.')}
+  return `${phaseHead('FASE 2 · TORNEIO', game.tournament.rounds[battle.round].name, 'Escolha ataques, defenda ou troque seu Pokémon a cada turno.')}
     <div class="game-grid"><div class="game-stack"><section class="panel lot-panel">
       <div class="lot-top"><span class="lot-label"><i></i> TURNO ${battle.turn}</span>${timer(battle.deadline, battle.winner ? 4300 : TURN_TIME)}</div>
       <div class="fighters">${fighter(side === 1 ? 1 : 0)}<span class="versus">VS</span>${fighter(side === 1 ? 0 : 1)}</div>
@@ -543,7 +616,7 @@ function battleView() {
 
 function finishedView() {
   const champion = getPlayer(game.champion);
-  return `${phaseHead('TORNEIO ENCERRADO', champion.id === session.id ? 'Você é campeão!' : `${escapeHtml(champion.name)} venceu!`, 'O trio campeão do leilão de Kanto.')}
+  return `${phaseHead('TORNEIO ENCERRADO', champion.id === session.id ? 'Você é campeão!' : `${escapeHtml(champion.name)} venceu!`, 'O trio campeão da copa.')}
     <div class="game-grid"><section class="panel champion"><span class="champion-icon">${icon('trophy')}</span><h2>${escapeHtml(champion.name)}</h2>
       <div class="champion-team">${champion.team.map(item => { const card = dex[item.id]; return `<div style="--card-accent:${colorOf(card)}">${image(card, false, true)}<strong>${card.name}</strong></div>`; }).join('')}</div>
       <button class="button primary" type="button" data-action="new-game">Jogar novamente ${icon('arrow')}</button>
@@ -592,13 +665,24 @@ document.addEventListener('click', event => {
   if (action === 'new-game') { saveGame(null); goHome(); }
   if (['bot', 'start'].includes(action)) gameAction(action);
   if (action === 'move') gameAction('move', { move: item.dataset.move, turn: game.battle.turn,
-    round: game.tournament.rounds.length, match: game.battle.index });
+    round: game.battle.round, match: game.battle.index });
   if (action === 'expand-dex') {
     fullDex = !fullDex;
+    dexShown = 60;
     document.querySelector('#dex-grid').innerHTML = dexCards();
     item.setAttribute('aria-expanded', String(fullDex));
-    item.innerHTML = `${fullDex ? 'Ver destaques' : 'Ver os 42 Pokémon'} ${icon('arrow')}`;
+    item.innerHTML = `${fullDex ? 'Ver destaques' : `Ver os ${dexTotal} Pokémon`} ${icon('arrow')}`;
+    document.querySelector('#dex-more').innerHTML = dexMore();
   }
+  if (action === 'more-dex') {
+    dexShown += 60;
+    document.querySelector('#dex-grid').innerHTML = dexCards();
+    document.querySelector('#dex-more').innerHTML = dexMore();
+  }
+  if (action === 'pick-favorites') openPicker();
+  if (action === 'pick') togglePick(Number(item.dataset.id));
+  if (action === 'pick-more') { pickShown += 120; renderPickGrid(); }
+  if (action === 'save-favorites') saveFavorites();
   if (action === 'pokemon') {
     const card = dex[item.dataset.id];
     openDialog(card.name, `<div class="dex-detail" style="--card-accent:${colorOf(card)}">${image(card)}</div>
@@ -640,6 +724,7 @@ document.addEventListener('submit', event => {
   }
 });
 document.addEventListener('input', event => {
+  if (event.target.id === 'pick-search') { pickQuery = event.target.value; pickShown = 120; renderPickGrid(); }
   if (event.target.id === 'bid-amount') bidDraft = event.target.value === '' ? null : Number(event.target.value);
   if (event.target.id === 'room-code') event.target.value = event.target.value.toUpperCase();
 });

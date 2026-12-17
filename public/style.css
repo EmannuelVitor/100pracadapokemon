@@ -241,3 +241,13 @@ dialog input,dialog select{width:100%}
 .mfa-key-label{display:block;font-size:13px;margin:13px 0 5px}
 .mfa-key{font-family:monospace;letter-spacing:.06em}
 @media(max-width:520px){.nav-controls{gap:3px}.nav-controls .compact{min-width:42px;padding-inline:7px}.nav-controls .nav-plain span{display:none}.nav-controls .join{font-size:11px}.avatar-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+.pick-grid{max-height:min(52vh,420px);margin:12px 0}
+.pick-grid .more{grid-column:1/-1}
+.pick-grid .avatar{height:38px;width:38px;object-fit:contain}
+.dex-more{display:flex;justify-content:center;margin-top:18px}
+.favorites-list{margin:10px 0}
+.group-table{list-style:none;margin:0;padding:0}
+.group-table li{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #293445;font-size:12px}
+.group-table .advances span{color:var(--yellow);font-weight:700}
+details.round summary{cursor:pointer;font-size:12px;color:var(--muted)}
