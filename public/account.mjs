@@ -2,12 +2,22 @@ const sdk = 'https://www.gstatic.com/firebasejs/13.3.0';
 let firebase;
 let auth;
 
+// Firebase Hosting serve a configuração em /__/firebase/init.json; em outros hosts, a API entrega a mesma configuração.
+async function loadConfig() {
+  for (const url of ['/__/firebase/init.json', '/api/firebase-config']) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return await response.json();
+    } catch { /* tenta a próxima origem */ }
+  }
+  return null;
+}
+
 export const authReady = (async () => {
   try {
     if (document.body.hasAttribute('data-solo-preview')) return false;
-    const response = await fetch('/__/firebase/init.json');
-    if (!response.ok) return false;
-    const config = await response.json();
+    const config = await loadConfig();
+    if (!config) return false;
     if (!config.apiKey || !config.authDomain) return false;
     const [{ initializeApp }, authModule] = await Promise.all([
       import(`${sdk}/firebase-app.js`), import(`${sdk}/firebase-auth.js`),

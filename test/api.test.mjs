@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { roomsApi } from '../api.mjs';
 import { dex } from '../public/pokemon.mjs';
 import { act, startTournament, createGame, createPlayer, advance, TEAM_SIZE } from '../public/game.mjs';
-import { tournamentScores } from '../functions/leaderboard.mjs';
+import { tournamentScores } from '../lib/leaderboard.mjs';
 
 function memoryStore() {
   const rows = new Map();
